@@ -1,6 +1,7 @@
 import { cleanTextForSpeech } from "./text.js";
-import type { PiSpeakSettings } from "./settings.js";
+import { backendDescriptor, type BackendDescriptor, type PiSpeakSettings } from "./settings.js";
 import { KokoroBackend } from "./synthesis.js";
+import { KokoroHttpBackend } from "./synthesis-http.js";
 
 type SynthesisJob = {
   settings: PiSpeakSettings;
@@ -15,7 +16,11 @@ type SynthesisJob = {
 
 type ReusableBackend = Pick<KokoroBackend, "prepare" | "synthesize" | "dispose">;
 
-type BackendFactory = (modelPath: string) => ReusableBackend | Promise<ReusableBackend>;
+type BackendFactory = (config: BackendDescriptor) => ReusableBackend | Promise<ReusableBackend>;
+
+function descriptorKey(config: BackendDescriptor): string {
+  return config.kind === "http" ? `http:${config.url}` : `local:${config.modelPath}`;
+}
 
 function abortError(signal: AbortSignal): Error {
   return signal.reason instanceof Error ? signal.reason : new Error("Synthesis cancelled");
@@ -58,15 +63,17 @@ export function float32ToWav(samples: Float32Array, sampleRate: number): Buffer 
 /** Single-queue synthesis service, trimmed TranscriptionService. */
 export class SynthesisService {
   private backend: ReusableBackend | undefined;
-  private modelPath: string | undefined;
+  private backendKey: string | undefined;
   private readonly queue: SynthesisJob[] = [];
   private loop: Promise<void> | undefined;
   private shuttingDown = false;
   private readonly shutdownController = new AbortController();
 
   constructor(
-    private readonly createBackend: BackendFactory = async (modelPath) => {
-      return new KokoroBackend(modelPath);
+    private readonly createBackend: BackendFactory = async (config) => {
+      return config.kind === "http"
+        ? new KokoroHttpBackend(config.url)
+        : new KokoroBackend(config.modelPath);
     },
   ) {}
 
@@ -139,7 +146,7 @@ export class SynthesisService {
         await this.runJob(job);
         continue;
       }
-      await this.unloadModel().catch(() => undefined);
+      await this.unloadBackend().catch(() => undefined);
       return;
     }
   }
@@ -151,7 +158,7 @@ export class SynthesisService {
 
     try {
       signal.throwIfAborted();
-      const backend = await this.ensureModel(job.settings.model.path);
+      const backend = await this.ensureBackend(backendDescriptor(job.settings));
       const cleaned = cleanTextForSpeech(job.text);
       if (!cleaned) throw new Error("Missing or empty 'text' field");
       signal.throwIfAborted();
@@ -168,34 +175,35 @@ export class SynthesisService {
     }
   }
 
-  private async ensureModel(modelPath: string): Promise<ReusableBackend> {
-    if (this.backend && this.modelPath === modelPath) {
+  private async ensureBackend(config: BackendDescriptor): Promise<ReusableBackend> {
+    const key = descriptorKey(config);
+    if (this.backend && this.backendKey === key) {
       await this.backend.prepare();
       return this.backend;
     }
 
-    await this.unloadModel();
-    const backend = await this.createBackend(modelPath);
+    await this.unloadBackend();
+    const backend = await this.createBackend(config);
     this.backend = backend;
-    this.modelPath = modelPath;
+    this.backendKey = key;
     try {
       await backend.prepare();
       return backend;
     } catch (error) {
       if (this.backend === backend) {
         this.backend = undefined;
-        this.modelPath = undefined;
+        this.backendKey = undefined;
       }
       await backend.dispose().catch(() => undefined);
       throw error;
     }
   }
 
-  private async unloadModel(): Promise<void> {
+  private async unloadBackend(): Promise<void> {
     const backend = this.backend;
     if (!backend) return;
     this.backend = undefined;
-    this.modelPath = undefined;
+    this.backendKey = undefined;
     await backend.dispose();
   }
 
@@ -211,6 +219,6 @@ export class SynthesisService {
     }
 
     await this.loop?.catch(() => undefined);
-    await this.unloadModel().catch(() => undefined);
+    await this.unloadBackend().catch(() => undefined);
   }
 }

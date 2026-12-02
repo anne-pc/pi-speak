@@ -13,8 +13,11 @@ pi install ssh://git@github.com/s1m0n38/pi-speak
 The extension registers:
 
 - `speak` tool that the agent can use to synthesize speech locally via Kokoro;
-- `/speak` for voice, speed, and model settings;
-- `Ctrl+Alt+X` to speak the last agent message.
+- `/speak` for voice, speed, and backend settings;
+- `Ctrl+Alt+X` to speak the last agent message;
+- `Ctrl+Alt+S` to stop the currently playing speech and drop queued audio.
+
+By default speech is synthesized in-process with a downloaded Kokoro model. In `/speak` → `Backend` you can instead point at a remote Kokoro server exposing the OpenAI-compatible `/v1/audio/speech` endpoint (e.g. kokoro-fastapi in Docker at `http://localhost:8880`); voice and speed are sent with each request.
 
 To develop or run it from a checkout:
 

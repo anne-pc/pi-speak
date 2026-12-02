@@ -81,3 +81,71 @@ export function cleanTextForSpeech(text: string): string {
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 }
+
+/**
+ * Split cleaned text into speakable chunks. Blank-line-separated paragraphs
+ * are hard boundaries; an oversized paragraph is further packed at
+ * sentence/line boundaries up to maxLen. Used to pipeline synthesis: each
+ * chunk is synthesized and played independently, so playback can start after
+ * the first chunk instead of waiting for the whole message.
+ */
+export function splitSpeechChunks(text: string, maxLen = 600): string[] {
+  const paragraphs = text
+    .split(/\n\s*\n/)
+    .map((p) => p.trim())
+    .filter((p) => p.length > 0);
+
+  const chunks: string[] = [];
+  for (const paragraph of paragraphs) {
+    if (paragraph.length <= maxLen) {
+      chunks.push(paragraph.replace(/\s*\n\s*/g, " "));
+      continue;
+    }
+    chunks.push(...splitLongParagraph(paragraph, maxLen));
+  }
+  return chunks;
+}
+
+function splitLongParagraph(paragraph: string, maxLen: number): string[] {
+  const segments = paragraph
+    .split(/(?<=[.!?…])\s+|\n+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+
+  const chunks: string[] = [];
+  let current = "";
+  const push = (piece: string): void => {
+    if (!current) {
+      current = piece;
+      return;
+    }
+    if (`${current} ${piece}`.length <= maxLen) {
+      current = `${current} ${piece}`;
+    } else {
+      chunks.push(current);
+      current = piece;
+    }
+  };
+
+  for (const segment of segments) {
+    if (segment.length <= maxLen) {
+      push(segment);
+      continue;
+    }
+    // Oversized segment: flush current, then hard-split at word boundaries.
+    if (current) {
+      chunks.push(current);
+      current = "";
+    }
+    let rest = segment;
+    while (rest.length > maxLen) {
+      let cut = rest.lastIndexOf(" ", maxLen);
+      if (cut < maxLen / 2) cut = maxLen;
+      chunks.push(rest.slice(0, cut).trim());
+      rest = rest.slice(cut).trim();
+    }
+    if (rest) current = rest;
+  }
+  if (current) chunks.push(current);
+  return chunks;
+}

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { cleanTextForSpeech, DEFAULT_PREPROCESSING_PROMPT, extractTextContent, SPEED_VALUES, speedToIndex, voiceHint } from "../src/text.js";
+import { cleanTextForSpeech, DEFAULT_PREPROCESSING_PROMPT, extractTextContent, SPEED_VALUES, speedToIndex, voiceHint , splitSpeechChunks } from "../src/text.js";
 
 test("cleanTextForSpeech", async (t) => {
   await t.test("strips fenced code blocks entirely", () => {
@@ -94,4 +94,38 @@ test("DEFAULT_PREPROCESSING_PROMPT", () => {
       "Prefer words over symbols or abbreviations, as this will be read aloud. " +
       "Output only the sentence, nothing else.",
   );
+});
+
+test("splitSpeechChunks packs sentences up to maxLen", () => {
+  const text = "First sentence. Second one! Third? Fourth and final.";
+  const chunks = splitSpeechChunks(text, 40);
+  assert.deepEqual(chunks, ["First sentence. Second one! Third?", "Fourth and final."]);
+  assert.ok(chunks.every((c) => c.length <= 40));
+});
+
+test("splitSpeechChunks hard-splits oversized sentences at word boundary", () => {
+  const long = "word ".repeat(200).trim(); // 999 chars, no punctuation
+  const chunks = splitSpeechChunks(long, 100);
+  assert.ok(chunks.length > 1);
+  assert.ok(chunks.every((c) => c.length <= 100));
+  assert.equal(chunks.join(" "), long);
+});
+
+test("splitSpeechChunks splits on newlines and drops empties", () => {
+  const chunks = splitSpeechChunks("Alpha.\n\n\nBeta!", 280);
+  assert.deepEqual(chunks, ["Alpha.", "Beta!"]);
+  assert.deepEqual(splitSpeechChunks("   "), []);
+});
+
+test("splitSpeechChunks keeps paragraphs as separate chunks", () => {
+  const chunks = splitSpeechChunks("First paragraph here.\n\nSecond paragraph here.");
+  assert.deepEqual(chunks, ["First paragraph here.", "Second paragraph here."]);
+});
+
+test("splitSpeechChunks packs lines inside an oversized paragraph", () => {
+  const para = Array.from({ length: 10 }, (_, i) => `Line number ${i} is here.`).join("\n");
+  const chunks = splitSpeechChunks(para, 60);
+  assert.ok(chunks.length > 1);
+  assert.ok(chunks.every((c) => c.length <= 60));
+  assert.equal(chunks.join(" "), para.replace(/\n/g, " "));
 });

@@ -30,6 +30,8 @@ try {
     join(outputDirectory, "test", "eager-imports.test.js"),
     join(outputDirectory, "test", "models.test.js"),
     join(outputDirectory, "test", "synthesis-service.test.js"),
+    join(outputDirectory, "test", "synthesis-http.test.js"),
+    join(outputDirectory, "test", "onboarding.test.js"),
     join(outputDirectory, "test", "config.test.js"),
     join(outputDirectory, "test", "audio.test.js"),
     join(outputDirectory, "test", "text.test.js"),

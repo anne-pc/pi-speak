@@ -4,11 +4,8 @@ import type {
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { existsSync } from "node:fs";
-import { mkdtemp, rm, unlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { createAudioQueue, type AudioQueue } from "./audio.js";
-import type { PiSpeakSettings } from "./settings.js";
+import { isHttpBackend, type PiSpeakSettings } from "./settings.js";
 import { STATUS_WIDGET_KEY } from "./shortcut-core.js";
 import { SynthesisService } from "./synthesis-service.js";
 import { DEFAULT_PREPROCESSING_PROMPT, extractTextContent } from "./text.js";
@@ -44,22 +41,16 @@ export function createPiSpeakRuntime(
   let settingsReadWarning: string | undefined;
   let settingsWarningShown = false;
 
-  let audioModulePromise: Promise<typeof import("./audio.js")> | undefined;
   let visualizerModulePromise: Promise<typeof import("./visualizer.js")> | undefined;
 
   const synthesisService = options.synthesisService ?? new SynthesisService();
   const audioQueue = createAudioQueue();
-
-  function loadAudio(): Promise<typeof import("./audio.js")> {
-    return (audioModulePromise ??= import("./audio.js"));
-  }
 
   function loadVisualizer(): Promise<typeof import("./visualizer.js")> {
     return (visualizerModulePromise ??= import("./visualizer.js"));
   }
 
   // Keep lazy boundary explicit for future wiring (like pi-transcribe runtime.ts:69-75)
-  void loadAudio;
   void loadVisualizer;
 
   function rememberSettings(configured: PiSpeakSettings): void {
@@ -92,7 +83,7 @@ export function createPiSpeakRuntime(
   ): Promise<PiSpeakSettings | undefined> {
     const { runModelSelection } = await import("./onboarding.js");
     const configured = await runModelSelection(ctx, {
-      currentModelId: previous.model.id,
+      currentModelId: previous.model?.id,
       voice: previous.voice,
       speed: previous.speed,
       preprocessingEnabled: previous.preprocessingEnabled,
@@ -113,20 +104,26 @@ export function createPiSpeakRuntime(
       ctx.ui.notify(settingsReadWarning, "warning");
     }
 
-    if (settings && existsSync(settings.model.path)) return settings;
+    if (
+      settings &&
+      (isHttpBackend(settings.backend) || (settings.model !== undefined && existsSync(settings.model.path)))
+    ) {
+      return settings;
+    }
 
     const previous = settings;
-    if (settings) {
+    if (settings && !isHttpBackend(settings.backend)) {
       ctx.ui.notify(
-        `Configured model file is missing: ${settings.model.path}. Choose a model again; nothing will be downloaded without confirmation.`,
+        `Configured model file is missing: ${settings.model?.path ?? "unknown"}. Choose a model again; nothing will be downloaded without confirmation.`,
         "warning",
       );
       settings = undefined;
     }
 
-    const configured = previous
-      ? await configureModel(ctx, previous)
-      : await configureFirstRun(ctx);
+    const configured =
+      previous && !isHttpBackend(previous.backend)
+        ? await configureModel(ctx, previous)
+        : await configureFirstRun(ctx);
     if (configured) {
       ctx.ui.notify("Setup complete. Use /speak for settings.", "info");
     }
@@ -142,12 +139,12 @@ export function createPiSpeakRuntime(
     }
     if (!settings) {
       throw new Error(
-        "pi-speak is not configured. Run /speak in Pi's interactive TUI once to choose and download a local model, then retry speak.",
+        "pi-speak is not configured. Run /speak in Pi's interactive TUI once to choose a backend, then retry speak.",
       );
     }
-    if (!existsSync(settings.model.path)) {
+    if (!isHttpBackend(settings.backend) && (!settings.model || !existsSync(settings.model.path))) {
       throw new Error(
-        `The configured speech model is missing: ${settings.model.path}. Run /speak and choose a model again, then retry speak.`,
+        `The configured speech model is missing: ${settings.model?.path ?? "unknown"}. Run /speak and choose a model again, then retry speak.`,
       );
     }
     return settings;
@@ -270,9 +267,15 @@ export function createPiSpeakRuntime(
           textToSpeak = raw;
         }
 
-        let wavBuffer: Buffer;
         try {
-          wavBuffer = await synthesisService.synthesize(configured, textToSpeak, undefined);
+          const { enqueueChunkedSpeech } = await import("./speak-chunks.js");
+          await enqueueChunkedSpeech({
+            service: synthesisService,
+            audioQueue,
+            settings: configured,
+            text: textToSpeak,
+            notify: (msg, level) => ctx.ui.notify(msg, level),
+          });
         } catch (error) {
           ctx.ui.notify(
             `Synthesis failed: ${error instanceof Error ? error.message : String(error)}`,
@@ -280,21 +283,6 @@ export function createPiSpeakRuntime(
           );
           return;
         }
-
-        const directory = await mkdtemp(join(tmpdir(), "pi-speak-"));
-        const outPath = join(directory, `speak-last-${process.pid}-${Date.now()}.wav`);
-        await writeFile(outPath, wavBuffer);
-        const audio = await loadAudio();
-        audioQueue.enqueue({
-          play: async () => {
-            try {
-              await audio.playWav(outPath);
-            } finally {
-              await unlink(outPath).catch(() => undefined);
-              await rm(directory, { recursive: true, force: true }).catch(() => undefined);
-            }
-          },
-        });
         ctx.ui.notify(`Speaking last message (${textToSpeak.length} chars)`, "info");
       } finally {
         if (visualizer) {

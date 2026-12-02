@@ -51,6 +51,18 @@ export default function piSpeak(pi: ExtensionAPI): void {
     },
   });
 
+  pi.registerShortcut("ctrl+alt+s" as Parameters<ExtensionAPI["registerShortcut"]>[0], {
+    description: "Stop speaking",
+    handler: async (ctx) => {
+      const runtime = await loadRuntime();
+      const wasPlaying = runtime.audioQueue.playing || runtime.audioQueue.size > 0;
+      runtime.audioQueue.stop();
+      if (ctx.hasUI) {
+        ctx.ui.notify(wasPlaying ? "Stopped speaking" : "Nothing is playing", "info");
+      }
+    },
+  });
+
   pi.registerCommand("speak", {
     description: "Configure voice and speed for pi-speak",
     handler: async (_args, ctx) => (await loadRuntime()).showSettings(ctx),

@@ -38,11 +38,12 @@ function createHarness(blockedIds: readonly number[] = []): {
 } {
   const events: string[] = [];
   const blocks = new Map(blockedIds.map((id) => [id, deferred<void>()]));
-  const service = new SynthesisService((modelPath) => {
-    events.push(`load:${modelPath}`);
+  const service = new SynthesisService((config) => {
+    const key = config.kind === "http" ? `http:${config.url}` : config.modelPath;
+    events.push(`load:${key}`);
     return {
       async prepare() {
-        events.push(`prepare:${modelPath}`);
+        events.push(`prepare:${key}`);
       },
       async synthesize(text: string, options: { voice: string; speed: number; signal?: AbortSignal } = { voice: "af_heart", speed: 1 }) {
         const id = Number.parseInt(text, 10);
@@ -57,7 +58,7 @@ function createHarness(blockedIds: readonly number[] = []): {
         return new Float32Array([0.1, 0.2, 0.3]);
       },
       async dispose() {
-        events.push(`unload:${modelPath}`);
+        events.push(`unload:${key}`);
       },
     };
   });
@@ -174,7 +175,7 @@ test("empty text rejects", async () => {
 
 test("shutdown rejects queued jobs with shutting down", async () => {
   const prepareGate = deferred<void>();
-  const service = new SynthesisService((modelPath) => ({
+  const service = new SynthesisService(() => ({
     async prepare() {
       await prepareGate.promise;
     },
@@ -217,5 +218,33 @@ test("synthesize returns WAV buffer with correct size", async () => {
   const wav = await service.synthesize(settings("model-a"), "hello");
   assert.ok(Buffer.isBuffer(wav));
   assert.equal(wav.slice(0, 4).toString(), "RIFF");
+  await service.shutdown();
+});
+
+test("http backend descriptor routes to the http factory and is reused by url", async () => {
+  const events: string[] = [];
+  const service = new SynthesisService((config) => {
+    events.push(`load:${config.kind}:${config.kind === "http" ? config.url : config.modelPath}`);
+    return {
+      async prepare() {},
+      async synthesize() {
+        return new Float32Array([0.1]);
+      },
+      async dispose() {
+        events.push(`unload:${config.kind}`);
+      },
+    };
+  });
+  const httpSettings = (url: string): PiSpeakSettings => ({
+    version: 1,
+    backend: { type: "kokoro-http", url },
+    voice: "af_heart",
+    speed: 1.0,
+  });
+  const a = await service.synthesize(httpSettings("http://localhost:8880"), "hi");
+  const b = await service.synthesize(httpSettings("http://localhost:8880"), "again");
+  assert.ok(Buffer.isBuffer(a));
+  assert.ok(Buffer.isBuffer(b));
+  assert.deepEqual(events, ["load:http:http://localhost:8880"]);
   await service.shutdown();
 });

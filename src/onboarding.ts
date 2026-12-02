@@ -5,7 +5,13 @@ import {
   findCachedCatalogModel,
   findIncompleteDownload,
 } from "./models.js";
-import { settingsForModel, writeSettings, type PiSpeakSettings } from "./settings.js";
+import {
+  settingsForHttpServer,
+  settingsForModel,
+  validateHttpUrl,
+  writeSettings,
+  type PiSpeakSettings,
+} from "./settings.js";
 import { STATUS_WIDGET_KEY } from "./shortcut-core.js";
 
 function requireTui(ctx: ExtensionContext): boolean {
@@ -151,9 +157,32 @@ export async function runModelSelection(
   }
 }
 
+async function chooseRemoteServer(
+  ctx: ExtensionContext,
+): Promise<PiSpeakSettings | undefined> {
+  while (true) {
+    const input = await ctx.ui.input("Kokoro server URL", "http://localhost:8880");
+    if (!input) return undefined;
+    const url = validateHttpUrl(input);
+    if (!url) {
+      ctx.ui.notify(`Invalid URL: ${input}`, "error");
+      continue;
+    }
+    const settings = settingsForHttpServer(url);
+    await writeSettings(settings);
+    return settings;
+  }
+}
+
 export async function runOnboarding(
   ctx: ExtensionContext,
 ): Promise<PiSpeakSettings | undefined> {
   if (!requireTui(ctx)) return undefined;
+  const backend = await ctx.ui.select("Kokoro backend", [
+    "Remote Kokoro server (HTTP API)",
+    "Local model (download from Hugging Face)",
+  ]);
+  if (!backend) return undefined;
+  if (backend.startsWith("Remote")) return chooseRemoteServer(ctx);
   return runModelSelection(ctx, { continueAfterSelection: true });
 }

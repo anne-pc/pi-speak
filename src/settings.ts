@@ -15,20 +15,59 @@ export type PreprocessingModel = {
   id: string;
 };
 
+export type LocalKokoroBackend = { type: "kokoro" };
+export type HttpKokoroBackend = { type: "kokoro-http"; url: string };
+export type BackendSettings = LocalKokoroBackend | HttpKokoroBackend;
+
+export type CatalogModelSettings = {
+  source: "catalog";
+  id: string;
+  path: string;
+};
+
 export type PiSpeakSettings = {
   version: 1;
-  backend: { type: "kokoro" };
+  backend: BackendSettings;
   voice: string;
   speed: number;
-  model: {
-    source: "catalog";
-    id: string;
-    path: string;
-  };
+  /** Present only for the local "kokoro" backend. */
+  model?: CatalogModelSettings;
   preprocessingEnabled?: boolean;
   preprocessingModel?: PreprocessingModel;
   preprocessingPrompt?: string;
 };
+
+/** Runtime backend selection handed to the synthesis service. */
+export type BackendDescriptor =
+  | { kind: "local"; modelPath: string }
+  | { kind: "http"; url: string };
+
+export function backendDescriptor(settings: PiSpeakSettings): BackendDescriptor {
+  if (settings.backend.type === "kokoro-http") {
+    return { kind: "http", url: settings.backend.url };
+  }
+  if (!settings.model) {
+    throw new Error("Local kokoro backend requires a configured model");
+  }
+  return { kind: "local", modelPath: settings.model.path };
+}
+
+export function isHttpBackend(backend: BackendSettings): backend is HttpKokoroBackend {
+  return backend.type === "kokoro-http";
+}
+
+export function validateHttpUrl(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  try {
+    const url = new URL(trimmed);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return undefined;
+    return url.toString();
+  } catch {
+    return undefined;
+  }
+}
 
 type SettingsReadResult = {
   settings?: PiSpeakSettings;
@@ -61,7 +100,7 @@ function defaultVoiceForModel(_model: CatalogModel): string {
 
 function validateSettings(value: unknown): PiSpeakSettings | undefined {
   if (!isObject(value) || value.version !== SETTINGS_VERSION) return undefined;
-  if (!isObject(value.backend) || value.backend.type !== "kokoro") return undefined;
+  if (!isObject(value.backend)) return undefined;
 
   const voice = validateVoice(value.voice);
   if (!voice) return undefined;
@@ -69,11 +108,23 @@ function validateSettings(value: unknown): PiSpeakSettings | undefined {
   const speed = validateSpeed(value.speed);
   if (speed === undefined) return undefined;
 
-  if (!isObject(value.model) || value.model.source !== "catalog") return undefined;
-  if (typeof value.model.id !== "string") return undefined;
-  const model = getCatalogModel(value.model.id);
-  if (!model) return undefined;
-  if (typeof value.model.path !== "string" || value.model.path.length === 0) return undefined;
+  let backend: BackendSettings;
+  let model: CatalogModelSettings | undefined;
+  if (value.backend.type === "kokoro-http") {
+    const url = validateHttpUrl(value.backend.url);
+    if (!url) return undefined;
+    backend = { type: "kokoro-http", url };
+  } else if (value.backend.type === "kokoro") {
+    if (!isObject(value.model) || value.model.source !== "catalog") return undefined;
+    if (typeof value.model.id !== "string") return undefined;
+    const catalogModel = getCatalogModel(value.model.id);
+    if (!catalogModel) return undefined;
+    if (typeof value.model.path !== "string" || value.model.path.length === 0) return undefined;
+    backend = { type: "kokoro" };
+    model = { source: "catalog", id: value.model.id, path: value.model.path };
+  } else {
+    return undefined;
+  }
 
   let preprocessingEnabled: boolean | undefined;
   if ("preprocessingEnabled" in value) {
@@ -109,14 +160,10 @@ function validateSettings(value: unknown): PiSpeakSettings | undefined {
 
   return {
     version: SETTINGS_VERSION,
-    backend: { type: "kokoro" },
+    backend,
     voice,
     speed,
-    model: {
-      source: "catalog",
-      id: value.model.id,
-      path: value.model.path,
-    },
+    ...(model ? { model } : {}),
     ...(preprocessingEnabled !== undefined ? { preprocessingEnabled } : {}),
     ...(preprocessingModel ? { preprocessingModel } : {}),
     ...(preprocessingPrompt ? { preprocessingPrompt } : {}),
@@ -211,4 +258,56 @@ export function settingsForModel(
 
 function modelSupportedVoice(model: CatalogModel, voice: string): boolean {
   return (model.voices as readonly string[]).includes(voice);
+}
+
+type HttpServerSettingsOptions = {
+  voice?: string;
+  speed?: number;
+  preprocessingEnabled?: boolean;
+  preprocessingModel?: PreprocessingModel;
+  preprocessingPrompt?: string;
+};
+
+export function settingsForHttpServer(
+  url: string,
+  options: HttpServerSettingsOptions = {},
+): PiSpeakSettings {
+  const validUrl = validateHttpUrl(url);
+  if (!validUrl) throw new Error(`Invalid Kokoro server URL: ${url}`);
+
+  const voice = validateVoice(options.voice) ?? DEFAULT_VOICE;
+  const speed = validateSpeed(options.speed) ?? DEFAULT_SPEED;
+
+  let preprocessingEnabled: boolean | undefined;
+  if (typeof options.preprocessingEnabled === "boolean") {
+    preprocessingEnabled = options.preprocessingEnabled;
+  }
+
+  let preprocessingModel: PreprocessingModel | undefined;
+  if (options.preprocessingModel) {
+    const raw = options.preprocessingModel;
+    if (typeof raw.provider === "string" && typeof raw.id === "string") {
+      const provider = raw.provider.trim();
+      const id = raw.id.trim();
+      if (provider.length > 0 && id.length > 0) {
+        preprocessingModel = { provider, id };
+      }
+    }
+  }
+
+  let preprocessingPrompt: string | undefined;
+  if (typeof options.preprocessingPrompt === "string") {
+    const trimmed = options.preprocessingPrompt.trim();
+    if (trimmed.length > 0) preprocessingPrompt = trimmed;
+  }
+
+  return {
+    version: SETTINGS_VERSION,
+    backend: { type: "kokoro-http", url: validUrl },
+    voice,
+    speed,
+    ...(preprocessingEnabled !== undefined ? { preprocessingEnabled } : {}),
+    ...(preprocessingModel ? { preprocessingModel } : {}),
+    ...(preprocessingPrompt ? { preprocessingPrompt } : {}),
+  };
 }

@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, stat, writeFile, readdir } from "node:fs/promise
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { readSettings, writeSettings, settingsForModel } from "../src/settings.js";
+import { readSettings, writeSettings, settingsForHttpServer, settingsForModel } from "../src/settings.js";
 import { CATALOG_MODELS } from "../src/catalog.js";
 
 test("config", async (t) => {
@@ -259,5 +259,72 @@ test("config", async (t) => {
 
     const s4 = settingsForModel(model.id, fakePath, { preprocessingEnabled: false });
     assert.equal(s4.preprocessingEnabled, false);
+  });
+});
+
+test("http backend settings", async (t) => {
+  await t.test("settingsForHttpServer round-trips through readSettings without a model", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "pi-speak-config-http-"));
+    const original = process.env.PI_CODING_AGENT_DIR;
+    process.env.PI_CODING_AGENT_DIR = dir;
+    try {
+      const created = settingsForHttpServer(" http://localhost:8880/ ", {
+        voice: "bf_emma",
+        speed: 1.25,
+        preprocessingEnabled: true,
+        preprocessingModel: { provider: "openai", id: "gpt-4o" },
+      });
+      assert.equal(created.backend.type, "kokoro-http");
+      assert.equal(created.model, undefined);
+      assert.equal(created.voice, "bf_emma");
+      await writeSettings(created);
+      const read = await readSettings();
+      assert.ok(read.settings);
+      assert.equal(read.warning, undefined);
+      assert.deepEqual(read.settings!.backend, { type: "kokoro-http", url: "http://localhost:8880/" });
+      assert.equal(read.settings!.model, undefined);
+      assert.equal(read.settings!.voice, "bf_emma");
+      assert.equal(read.settings!.speed, 1.25);
+      assert.equal(read.settings!.preprocessingEnabled, true);
+    } finally {
+      process.env.PI_CODING_AGENT_DIR = original;
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  await t.test("settingsForHttpServer rejects invalid URLs and bad speed", async () => {
+    assert.throws(() => settingsForHttpServer("not a url"));
+    assert.throws(() => settingsForHttpServer("ftp://example.com"));
+    const s = settingsForHttpServer("http://localhost:8880", { speed: 99 as any });
+    assert.equal(s.speed, 1.0);
+    const v = settingsForHttpServer("http://localhost:8880", { voice: "  " });
+    assert.equal(v.voice, "af_heart");
+  });
+
+  await t.test("readSettings rejects http backend with invalid url and accepts without model", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "pi-speak-config-http-invalid-"));
+    const original = process.env.PI_CODING_AGENT_DIR;
+    process.env.PI_CODING_AGENT_DIR = dir;
+    try {
+      const path = join(dir, "pi-speak.json");
+      await writeFile(path, JSON.stringify({ version: 1, backend: { type: "kokoro-http", url: "nope" }, voice: "af_heart", speed: 1 }), "utf8");
+      let r = await readSettings();
+      assert.equal(r.settings, undefined);
+      assert.ok(r.warning);
+
+      await writeFile(path, JSON.stringify({ version: 1, backend: { type: "kokoro-http", url: "http://192.168.1.10:8880" }, voice: "af_heart", speed: 1 }), "utf8");
+      r = await readSettings();
+      assert.ok(r.settings);
+      assert.equal(r.warning, undefined);
+
+      // local backend without model is still invalid
+      await writeFile(path, JSON.stringify({ version: 1, backend: { type: "kokoro" }, voice: "af_heart", speed: 1 }), "utf8");
+      r = await readSettings();
+      assert.equal(r.settings, undefined);
+      assert.ok(r.warning);
+    } finally {
+      process.env.PI_CODING_AGENT_DIR = original;
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

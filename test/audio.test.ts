@@ -138,3 +138,40 @@ test("createAudioQueue tracks size and playing", async () => {
   assert.equal(queue.playing, false);
   assert.equal(queue.size, 0);
 });
+
+test("createAudioQueue stop() kills current playback and drops pending items", async () => {
+  const queue = createAudioQueue();
+  const events: string[] = [];
+
+  let cancelCurrent!: () => void;
+  let finishCurrent!: () => void;
+  const currentGate = new Promise<void>((r) => { finishCurrent = r; });
+
+  queue.enqueue({
+    cancel: () => { cancelCurrent(); events.push("cancel"); },
+    async play() {
+      events.push("play1");
+      await currentGate;
+      events.push("play1-done");
+    },
+  });
+  queue.enqueue({
+    cancel: () => events.push("cancel2"),
+    async play() { events.push("play2"); },
+  });
+
+  await new Promise((r) => setImmediate(r));
+  assert.equal(queue.playing, true);
+  assert.equal(queue.size, 1);
+
+  let cancelled = false;
+  cancelCurrent = () => { cancelled = true; };
+  queue.stop();
+  assert.equal(cancelled, true, "current item cancel was invoked");
+  assert.equal(queue.size, 0, "pending items dropped");
+
+  finishCurrent();
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(events, ["play1", "cancel", "play1-done"]);
+  assert.equal(queue.playing, false);
+});

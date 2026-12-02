@@ -100,7 +100,7 @@ async function withTempSettings(
   process.env.PI_CODING_AGENT_DIR = dir;
   try {
     // ensure model file exists for existsSync check
-    await writeFile(settings.model.path, "fake-model");
+    await writeFile(settings.model!.path, "fake-model");
     await writeSettings(settings);
     await fn(dir);
   } finally {
@@ -153,8 +153,15 @@ test("runtime preprocessing", async (t) => {
       await runtime.speakLastMessage(ctx);
 
       assert.equal(preprocessCalled, false, "preprocessing should not be called when disabled");
-      assert.equal(fakeSynth.calls.length, 1);
-      assert.equal(fakeSynth.calls[0]!.text, rawToUse, "should synthesize raw verbatim, no cleaning/slice");
+      // chunked by paragraph, long tail hard-split; no cleaning or truncation at this layer
+      assert.ok(fakeSynth.calls.length >= 2, "text is split into multiple chunks");
+      assert.ok(fakeSynth.calls.some((c) => c.text.includes("Hello **world**")), "markdown paragraph kept verbatim");
+      assert.ok(fakeSynth.calls.every((c) => c.text.length <= 600), "no chunk exceeds maxLen");
+      assert.equal(
+        fakeSynth.calls.filter((c) => /^a+$/.test(c.text)).reduce((sum, c) => sum + c.text.length, 0),
+        1000,
+        "long tail is chunked, not truncated",
+      );
       // widget shown and cleared, single Synthesizing… (via setWidget)
       const setCalls = widgets.filter((w) => w.key === "pi-speak-status");
       assert.ok(setCalls.length >= 2, "widget should be set and cleared");
@@ -188,8 +195,13 @@ test("runtime preprocessing", async (t) => {
       const pi = { events: { emit: () => {}, on: () => () => {} }, appendEntry: () => {} } as never;
       const runtime = createPiSpeakRuntime(pi, { synthesisService: fakeSynth.service, generatePreprocessedText: async () => "nope" as never });
       await runtime.speakLastMessage(ctx);
-      assert.equal(fakeSynth.calls.length, 1);
-      assert.equal(fakeSynth.calls[0]!.text.length, 2000, "should not truncate to 600");
+      assert.ok(fakeSynth.calls.length > 1, "long single paragraph is chunked");
+      assert.equal(
+        fakeSynth.calls.reduce((sum, c) => sum + c.text.length, 0),
+        2000,
+        "no truncation: chunk lengths sum to the full text",
+      );
+      assert.ok(fakeSynth.calls.every((c) => c.text.length <= 600));
       await runtime.shutdown(ctx);
     } finally {
       process.env.PI_CODING_AGENT_DIR = orig;

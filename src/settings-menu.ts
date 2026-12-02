@@ -2,7 +2,13 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { fuzzyFilter, Input, SelectList } from "@earendil-works/pi-tui";
 import { getCatalogModel, getCatalogVoices } from "./catalog.js";
 import { runModelSelection } from "./onboarding.js";
-import { writeSettings, type PiSpeakSettings } from "./settings.js";
+import {
+  isHttpBackend,
+  settingsForHttpServer,
+  validateHttpUrl,
+  writeSettings,
+  type PiSpeakSettings,
+} from "./settings.js";
 import { SPEED_VALUES, voiceHint } from "./text.js";
 
 const SETTING_LABEL_WIDTH = "Transcription language".length;
@@ -541,9 +547,11 @@ export async function showSpeakSettings(
   configured: PiSpeakSettings,
 ): Promise<boolean> {
   while (true) {
-    const model = getCatalogModel(configured.model.id);
-    if (!model) {
-      ctx.ui.notify(`Unknown model: ${configured.model.id}`, "error");
+    const httpBackend = isHttpBackend(configured.backend) ? configured.backend : undefined;
+    const remote = httpBackend !== undefined;
+    const model = configured.model ? getCatalogModel(configured.model.id) : undefined;
+    if (!remote && !model) {
+      ctx.ui.notify(`Unknown model: ${configured.model?.id ?? "none"}`, "error");
       return false;
     }
     const theme = ctx.ui.theme;
@@ -553,13 +561,87 @@ export async function showSpeakSettings(
       `${configured.voice}${voiceHint(configured.voice) ? ` (${voiceHint(configured.voice)})` : ""}`,
     );
     const speedChoice = settingChoice(theme, "Speed", String(configured.speed));
-    const modelChoice = settingChoice(theme, "Model", model.name);
+    const backendChoice = settingChoice(
+      theme,
+      "Backend",
+      httpBackend ? `Remote server (${httpBackend.url})` : `Local model (${model!.name})`,
+    );
+    const serverChoice = httpBackend
+      ? settingChoice(theme, "Server URL", httpBackend.url)
+      : undefined;
+    const modelChoice = !remote ? settingChoice(theme, "Model", model!.name) : undefined;
     const preprocessingLabel = configured.preprocessingEnabled && configured.preprocessingModel ? `${configured.preprocessingModel.provider}/${configured.preprocessingModel.id}` : "off";
     const preprocessingChoice = settingChoice(theme, "Preprocessing LLM", preprocessingLabel);
-    const choices = [voiceChoice, speedChoice, modelChoice, preprocessingChoice, "Done"];
+    const choices = [
+      voiceChoice,
+      speedChoice,
+      backendChoice,
+      ...(serverChoice ? [serverChoice] : []),
+      ...(modelChoice ? [modelChoice] : []),
+      preprocessingChoice,
+      "Done",
+    ];
     const summary = "pi-speak settings";
     const choice = await ctx.ui.select(summary, choices);
     if (!choice || choice === "Done") return false;
+
+    if (choice === backendChoice) {
+      const mode = await ctx.ui.select("Backend", [
+        "Remote Kokoro server (HTTP API)",
+        "Local model (in-process)",
+      ]);
+      if (!mode) continue;
+      if (mode.startsWith("Remote")) {
+        const input = await ctx.ui.input(
+          "Kokoro server URL",
+          httpBackend ? httpBackend.url : "http://localhost:8880",
+        );
+        if (!input) continue;
+        const url = validateHttpUrl(input);
+        if (!url) {
+          ctx.ui.notify(`Invalid URL: ${input}`, "error");
+          continue;
+        }
+        const updated = settingsForHttpServer(url, {
+          voice: configured.voice,
+          speed: configured.speed,
+          preprocessingEnabled: configured.preprocessingEnabled,
+          preprocessingModel: configured.preprocessingModel,
+          preprocessingPrompt: configured.preprocessingPrompt,
+        });
+        await writeSettings(updated);
+        Object.assign(configured, updated);
+        ctx.ui.notify(`Backend set to remote server ${url}`, "info");
+      } else {
+        const changed = await runModelSelection(ctx, {
+          currentModelId: configured.model?.id,
+          voice: configured.voice,
+          speed: configured.speed,
+          preprocessingEnabled: configured.preprocessingEnabled,
+          preprocessingModel: configured.preprocessingModel,
+          preprocessingPrompt: configured.preprocessingPrompt,
+        });
+        if (changed) Object.assign(configured, changed);
+      }
+      continue;
+    }
+    if (serverChoice && choice === serverChoice && httpBackend) {
+      const input = await ctx.ui.input("Kokoro server URL", httpBackend.url);
+      if (!input) continue;
+      const url = validateHttpUrl(input);
+      if (!url) {
+        ctx.ui.notify(`Invalid URL: ${input}`, "error");
+        continue;
+      }
+      const updated: PiSpeakSettings = {
+        ...configured,
+        backend: { type: "kokoro-http", url },
+      };
+      await writeSettings(updated);
+      Object.assign(configured, updated);
+      ctx.ui.notify(`Server URL saved as ${url}`, "info");
+      continue;
+    }
 
     if (choice === voiceChoice) {
       const voice = await chooseVoice(ctx, configured.voice);
@@ -581,7 +663,7 @@ export async function showSpeakSettings(
     }
     if (choice === modelChoice) {
       const changed = await runModelSelection(ctx, {
-        currentModelId: configured.model.id,
+        currentModelId: configured.model?.id,
         voice: configured.voice,
         speed: configured.speed,
         preprocessingEnabled: configured.preprocessingEnabled,

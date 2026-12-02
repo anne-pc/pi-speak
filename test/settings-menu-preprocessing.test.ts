@@ -130,7 +130,7 @@ test("settings-menu preprocessing picker", async (t) => {
       const result = await showSpeakSettings(pi, ctx as unknown as import("@earendil-works/pi-coding-agent").ExtensionContext, settings);
       assert.equal(result, false);
       // Choices should have 5 entries: Voice, Speed, Model, Preprocessing LLM, Done
-      assert.equal(capturedChoices.length, 5, `expected 5 choices, got ${JSON.stringify(capturedChoices)}`);
+      assert.equal(capturedChoices.length, 6, `expected 6 choices, got ${JSON.stringify(capturedChoices)}`);
       const hasPreprocessing = capturedChoices.some((c) => c.includes("Preprocessing LLM"));
       assert.ok(hasPreprocessing, `choices should contain Preprocessing LLM row: ${JSON.stringify(capturedChoices)}`);
       const preprocessingRow = capturedChoices.find((c) => c.includes("Preprocessing LLM"))!;
@@ -222,7 +222,7 @@ test("settings-menu preprocessing picker", async (t) => {
       assert.equal(after!.preprocessingPrompt, "custom prompt", "prompt should be preserved");
       assert.equal(after!.voice, settings.voice, "voice preserved");
       assert.equal(after!.speed, settings.speed, "speed preserved");
-      assert.equal(after!.model.id, settings.model.id, "catalog model preserved");
+      assert.equal(after!.model!.id, settings.model!.id, "catalog model preserved");
       // Also in-memory configured should be updated
       assert.equal(settings.preprocessingEnabled, false);
       assert.equal(settings.preprocessingModel, undefined);

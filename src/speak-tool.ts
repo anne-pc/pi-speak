@@ -1,8 +1,5 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { mkdtemp, rm, unlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import type { PiSpeakSettings } from "./settings.js";
 import { STATUS_WIDGET_KEY } from "./shortcut-core.js";
 import type { SynthesisService } from "./synthesis-service.js";
@@ -85,31 +82,22 @@ export function registerSpeakTool(
             ]);
           }
 
-          let wavBuffer: Buffer;
           try {
             const service = await options.getService();
-            wavBuffer = await service.synthesize(effectiveSettings, cleanedPreview, operationSignal);
+            const audioQueue = await options.getAudioQueue();
+            const { enqueueChunkedSpeech } = await import("./speak-chunks.js");
+            await enqueueChunkedSpeech({
+              service,
+              audioQueue,
+              settings: effectiveSettings,
+              text: cleanedPreview,
+              signal: operationSignal,
+              notify: hasUI ? (msg, level) => ctx.ui.notify(msg, level) : undefined,
+            });
             operationSignal.throwIfAborted();
           } finally {
             if (hasUI) ctx.ui.setWidget(STATUS_WIDGET_KEY, undefined);
           }
-
-          const directory = await mkdtemp(join(tmpdir(), "pi-speak-"));
-          const outPath = join(directory, `speak-${process.pid}-${Date.now()}.wav`);
-          await writeFile(outPath, wavBuffer);
-
-          const audioQueue = await options.getAudioQueue();
-          const { playWav } = await import("./audio.js");
-          audioQueue.enqueue({
-            play: async () => {
-              try {
-                await playWav(outPath);
-              } finally {
-                await unlink(outPath).catch(() => undefined);
-                await rm(directory, { recursive: true, force: true }).catch(() => undefined);
-              }
-            },
-          });
 
           const preview = rawText.length > 80 ? `${rawText.slice(0, 80)}…` : rawText;
           return {
